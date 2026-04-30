@@ -1,5 +1,36 @@
-#include "def.h"
+#include "pico/stdlib.h"
+#include "hardware/pio.h"
+#include "pico_parallel_ws2812b.pio.h"
+#include "structure_of_ws2812.h"
 #include "upt_1.h"
+
+// AT LEAST how many pixels each strip
+#define NUM_PIXELS 30
+
+// LED built-in pico board
+#define LED_PIN 25
+
+// how many parallel channels
+#define NUM_CHANNELS 6
+
+#define RESET_TIME_US 400
+
+// the starting position for parallel output
+// i.e if NUM_CHANNELS is 10 and START_PIN is 1, data outputs of pico
+// are GPIO-1 ~ GPIO-10
+#define START_PIN 1
+
+// each ws2812 is controlled by 24 bits (r, g, b each occupied 8-bits)
+extern uint32_t pixels[NUM_PIXELS * 24];
+
+// clear all btis to 0
+void clear_pixels(void);
+
+// set the color of specific channel and pixel with regular RGB ordered
+void set_pixel_color(int pixel, int channel, uint32_t r, uint32_t g, uint32_t b);
+
+// CPU-driven transmit: push all words into PIO FIFO
+void cpu2ws2812(PIO pio, int sm);
 
 uint32_t pixels[NUM_PIXELS * 24];
 
@@ -99,4 +130,44 @@ int main(void)
 
 		cpu2ws2812(pio, sm);
 	}
+}
+
+void clear_pixels(void) {
+    memset(pixels, 0, sizeof(pixels));
+}
+
+void set_pixel_color(int pixel, int channel, uint32_t r, uint32_t g, uint32_t b) {
+    // WS2812 expects GRB order (green, red, blue)
+    uint32_t colour_value = ((uint32_t)g << 16) | ((uint32_t)r << 8) | (uint32_t)b;
+
+    // Store bitplanes MSB-first so the PIO (which shifts out LSB-first)
+    // will transmit the correct MSB-first WS2812 bit order.
+    for (int i = 0; i < 24; i++)
+    {
+        int bit_index = 23 - i;
+        if (colour_value & (1u << bit_index))
+        {
+            pixels[(pixel * 24) + i] |= 1u << channel;
+        }
+        else
+        {
+            pixels[(pixel * 24) + i] &= ~(1u << channel);
+        }
+    }
+}
+
+void cpu2ws2812(PIO pio, int sm) {
+    // push all pixels to PIO FIFO, don't transmit if blocking
+    for (int i = 0; i < NUM_PIXELS * 24; i++)
+    {
+        pio_sm_put_blocking(pio, sm, pixels[i]);
+    }
+
+    // make sure to send all data
+    while (!pio_sm_is_tx_fifo_empty(pio, sm)) {
+        tight_loop_contents(); 
+    }
+
+    // reset time for WS2812
+    sleep_us(RESET_TIME_US);
 }
