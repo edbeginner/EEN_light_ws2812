@@ -1,35 +1,49 @@
-.program ws2812_parallel
+.program ws2812_parallel_diff
 
 .define public T1 2
 .define public T2 5
 .define public T3 3
 
 .wrap_target
-    out x, 32
-    mov pins, !null [T1-1]
-    mov pins, x     [T2-1]
-    mov pins, null  [T3-2]
+    out x, 32               ; 如果 FIFO 空了，會停在這裡，腳位完美維持在上一個指令 (~y) 的差分 Idle 狀態
+    mov pins, y     [T1-1]  ; 所有 + 腳位拉高，- 腳位拉低 (符合 !null 的初始 High)
+    mov pins, x     [T2-1]  ; 輸出 CPU 給的差分資料
+    mov pins, ~y    [T3-2]  ; 所有 + 腳位拉低，- 腳位拉高 (符合 null 的收尾 Low)
 .wrap
 
 % c-sdk {
 #include "hardware/clocks.h"
+#include "hardware/pio_instructions.h"
 
-static inline void ws2812_parallel_program_init(PIO pio, uint sm, uint offset, uint pin_base, uint pin_count, float freq) {
+static inline void ws2812_parallel_diff_program_init(PIO pio, uint sm, uint offset, uint pin_base, uint num_pairs, float freq) {
+    uint pin_count = num_pairs * 2;
     for(uint i=pin_base; i<pin_base+pin_count; i++) {
         pio_gpio_init(pio, i);
     }
     pio_sm_set_consecutive_pindirs(pio, sm, pin_base, pin_count, true);
 
-    pio_sm_config c = ws2812_parallel_program_get_default_config(offset);
+    pio_sm_config c = ws2812_parallel_diff_program_get_default_config(offset);
     sm_config_set_out_shift(&c, true, true, 32);
     sm_config_set_out_pins(&c, pin_base, pin_count);
     sm_config_set_set_pins(&c, pin_base, pin_count);
 
-    int cycles_per_bit = ws2812_parallel_T1 + ws2812_parallel_T2 + ws2812_parallel_T3;
+    int cycles_per_bit = ws2812_parallel_diff_T1 + ws2812_parallel_diff_T2 + ws2812_parallel_diff_T3;
     float div = clock_get_hz(clk_sys) / (freq * cycles_per_bit);
     sm_config_set_clkdiv(&c, div);
 
     pio_sm_init(pio, sm, offset, &c);
+
+    // 建立 Y 暫存器遮罩：+ 腳位為 1，- 腳位為 0
+    uint32_t y_mask = 0;
+    for (uint i = 0; i < num_pairs; i++) {
+        y_mask |= (1u << (2 * i)); 
+    }
+
+    // 將 y_mask 寫入 PIO 的 Y 暫存器
+    pio_sm_put_blocking(pio, sm, y_mask);
+    pio_sm_exec(pio, sm, pio_encode_pull(false, false));
+    pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+
     pio_sm_set_enabled(pio, sm, true);
 }
 %}

@@ -35,7 +35,7 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(pico_parallel_ws2812b pico_parallel_ws2812b.c def.c)
+add_executable(pico_parallel_ws2812b pico_parallel_ws2812b.c)
 
 pico_set_program_name(pico_parallel_ws2812b "pico_parallel_ws2812b")
 pico_set_program_version(pico_parallel_ws2812b "0.1")

@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/pio.h"
 #include "pico_parallel_ws2812b.pio.h"
@@ -5,26 +7,21 @@
 #include "upt_1.h"
 
 // AT LEAST how many pixels each strip
-#define NUM_PIXELS 30
-
-// LED built-in pico board
-#define LED_PIN 25
+#define NUM_PIXELS 64
 
 // how many parallel channels
-#define NUM_CHANNELS 6
-
+#define NUM_PAIRS 6
 #define RESET_TIME_US 400
 
 // the starting position for parallel output
 // i.e if NUM_CHANNELS is 10 and START_PIN is 1, data outputs of pico
 // are GPIO-1 ~ GPIO-10
-#define START_PIN 1
+#define START_PIN 10
 
 // each ws2812 is controlled by 24 bits (r, g, b each occupied 8-bits)
-extern uint32_t pixels[NUM_PIXELS * 24];
+uint32_t pixels[NUM_PIXELS * 24];
 
-// clear all btis to 0
-void clear_pixels(void);
+void init_pixels();
 
 // set the color of specific channel and pixel with regular RGB ordered
 void set_pixel_color(int pixel, int channel, uint32_t r, uint32_t g, uint32_t b);
@@ -49,19 +46,13 @@ int main(void)
 	// get a unused state machine in pio
 	uint sm = pio_claim_unused_sm(pio, true);
 
-	// initialize LED_PIN built-in on pico board
-	gpio_init(LED_PIN);
-
-	// set the LED_PIN to be OUTPUT (which can send signal and shine the light)
-	gpio_set_dir(LED_PIN, GPIO_OUT);
-
 	// load the program ws2812 needed to pio and get the offset(real starting point)
-	uint offset = pio_add_program(pio, &ws2812_parallel_program);
+	uint offset = pio_add_program(pio, &ws2812_parallel_diff_program);
 
 	// init the program of ws2812 in pio for parallel output (800 * 1k is the freq ws2812 needs)
-	ws2812_parallel_program_init(pio, sm, offset, START_PIN, NUM_CHANNELS, 800000);
-
-	// do ur animation here...
+	ws2812_parallel_diff_program_init(pio, sm, offset, START_PIN, NUM_PAIRS, 800000);
+	
+	init_pixels();
 
 	t_i = to_us_since_boot(get_absolute_time());
 
@@ -124,34 +115,38 @@ int main(void)
 			set_pixel_color(0, 5, F[fi].light.red, F[fi].light.green, F[fi].light.blue);
 		}
 
-		// while (!pio_sm_is_tx_fifo_empty(pio, sm)) {
-		// 	sleep_us(RESET_TIME_US);
-		// }
-
 		cpu2ws2812(pio, sm);
+	}
+
+	while (true) {
+		tight_loop_contents();
 	}
 }
 
-void clear_pixels(void) {
-    memset(pixels, 0, sizeof(pixels));
+void init_pixels() {
+    for (int i = 0; i < NUM_PIXELS * 24; i++) {
+        uint32_t val = 0;
+        for (int pair = 0; pair < NUM_PAIRS; pair++) {
+            val |= (1u << (2 * pair + 1));
+        }
+        pixels[i] = val;
+    }
 }
 
-void set_pixel_color(int pixel, int channel, uint32_t r, uint32_t g, uint32_t b) {
-    // WS2812 expects GRB order (green, red, blue)
+void set_pixel_color(int pixel, int pair, uint32_t r, uint32_t g, uint32_t b) {
     uint32_t colour_value = ((uint32_t)g << 16) | ((uint32_t)r << 8) | (uint32_t)b;
 
-    // Store bitplanes MSB-first so the PIO (which shifts out LSB-first)
-    // will transmit the correct MSB-first WS2812 bit order.
-    for (int i = 0; i < 24; i++)
-    {
+    for (int i = 0; i < 24; i++) {
         int bit_index = 23 - i;
-        if (colour_value & (1u << bit_index))
-        {
-            pixels[(pixel * 24) + i] |= 1u << channel;
-        }
-        else
-        {
-            pixels[(pixel * 24) + i] &= ~(1u << channel);
+        int plus_bit = 2 * pair;
+        int minus_bit = 2 * pair + 1;
+
+        if (colour_value & (1u << bit_index)) {
+            pixels[(pixel * 24) + i] |= (1u << plus_bit);
+            pixels[(pixel * 24) + i] &= ~(1u << minus_bit);
+        } else {
+            pixels[(pixel * 24) + i] &= ~(1u << plus_bit);
+            pixels[(pixel * 24) + i] |= (1u << minus_bit);
         }
     }
 }
